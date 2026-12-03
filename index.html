@@ -2842,7 +2842,7 @@ const I18n = {
       ph_discount_reason:'Motif : fidélité, négociation... (optionnel)', lbl_change_due:'Rendu Monnaie',
       ph_search_client_product:'🔍 Client ou produit...', lbl_share_whatsapp:'Partager sur WhatsApp', lbl_share:'Partager',
       lbl_cash_fund:'Fond de caisse', lbl_revenue_total:"Chiffre d'Affaires", lbl_net_profit:'Profit Net',
-      lbl_liquidity:'Liquidités', lbl_liquidity_formula:'Caisse + CA - Dettes',
+      lbl_liquidity:'Liquidités', lbl_liquidity_formula:'Caisse + CA − Dettes − Dépenses',
       lbl_top_products_ca:'Top Produits (CA)', lbl_sellers_perf:'Performance Vendeurs',
       lbl_deferred_badge:'DIFFÉRÉ', lbl_price_modified:'Prix modifié', lbl_discount:'remise', lbl_surplus:'surplus', lbl_paid_off:'Soldé',
       lbl_export_pdf:'Export PDF', lbl_total_debts:'Total Dettes', lbl_avg_debt:'Dette Moyenne', lbl_max_debt:'Dette Max',
@@ -3459,7 +3459,7 @@ const I18n = {
       ph_discount_reason:'Reason: loyalty, negotiation... (optional)', lbl_change_due:'Change Due',
       ph_search_client_product:'🔍 Client or product...', lbl_share_whatsapp:'Share on WhatsApp', lbl_share:'Share',
       lbl_cash_fund:'Cash fund', lbl_revenue_total:'Revenue', lbl_net_profit:'Net Profit',
-      lbl_liquidity:'Liquidity', lbl_liquidity_formula:'Cash + Revenue - Debts',
+      lbl_liquidity:'Liquidity', lbl_liquidity_formula:'Cash + Revenue − Debts − Expenses',
       lbl_top_products_ca:'Top Products (Revenue)', lbl_sellers_perf:'Seller Performance',
       lbl_deferred_badge:'DEFERRED', lbl_price_modified:'Price modified', lbl_discount:'discount', lbl_surplus:'surplus', lbl_paid_off:'Paid',
       lbl_export_pdf:'Export PDF', lbl_total_debts:'Total Debts', lbl_avg_debt:'Average Debt', lbl_max_debt:'Max Debt',
@@ -4511,7 +4511,7 @@ const Analytics = {
     se('st-ca',   Utils.currency(ca));
     se('st-pft',  Utils.currency(pft));
     se('st-debt', Utils.currency(debt));
-    se('st-cash', Utils.currency(DB.data.cashInit+(ca-debt)));
+    se('st-cash', Utils.currency(DB.cash()));
     se('st-margin-sub', `Marge nette : ${margin}%`);
 
     // Cartes dashboard home
@@ -5417,7 +5417,8 @@ const Printer = {
     const caT     = todayS.reduce((t,s) => t+s.total, 0);
     const dT      = todayS.reduce((t,s) => t+s.debt,  0);
     const cashIn  = caT - dT;
-    const theo    = fond + cashIn;
+    const expToday = (DB.data.expenses||[]).filter(e => new Date(e.date||0).toDateString()===today).reduce((t,e) => t+(e.amount||0), 0);
+    const theo    = fond + cashIn - expToday;
     const ecart   = counted - theo;
     const area    = document.getElementById('print-area');
     area.innerHTML =
@@ -5569,7 +5570,7 @@ Nom: "${Settings.data.shopName || 'Non défini'}" | Devise: ${curr} | Date: ${ne
 === MÉTRIQUES FINANCIÈRES ===
 CA total: ${ca}${curr} | CA aujourd'hui: ${caT}${curr}
 Profit total: ${pft}${curr} | Marge globale: ${margin}%
-Dettes cumulées: ${debt}${curr} | Liquidités: ${Utils.currency(DB.data.cashInit+(ca-debt))}
+Dettes cumulées: ${debt}${curr} | Liquidités: ${Utils.currency(DB.cash())}
 CA semaine actuelle: ${week1}${curr} (${weekTrend>0?'+':''}${weekTrend}% vs semaine précédente)
 Objectif journalier: ${DB.data.dailyObjective||'non défini'}${curr}
 
@@ -6009,7 +6010,7 @@ Que souhaitez-vous analyser ?`;
         </div>
         <div style="background:var(--sur2);border:1px solid var(--border);border-radius:var(--rmd);padding:12px">
           <div style="font-family:var(--fm);font-size:.6rem;color:var(--text3);text-transform:uppercase;margin-bottom:4px">Liquidités</div>
-          <div style="font-weight:700;color:var(--accent)">${Utils.currency(DB.data.cashInit+(ca-debt))}</div>
+          <div style="font-weight:700;color:var(--accent)">${Utils.currency(DB.cash())}</div>
           <div style="font-size:.72rem;color:var(--text3)">Disponible</div>
         </div>
       </div>`;
@@ -8214,7 +8215,8 @@ const CashReport = {
     const caToday = todayS.reduce((t,s) => t+s.total, 0);
     const debtT   = todayS.reduce((t,s) => t+s.debt, 0);
     const cashIn  = caToday - debtT;
-    const theo    = fond + cashIn;
+    const expToday = (DB.data.expenses||[]).filter(e => new Date(e.date||0).toDateString()===today).reduce((t,e) => t+(e.amount||0), 0);
+    const theo    = fond + cashIn - expToday;
     const ecart   = counted - theo;
     const card    = document.getElementById('cr-result-card');
     const content = document.getElementById('cr-result-content');
@@ -8255,6 +8257,7 @@ const CashReport = {
         • ${I18n.t('nav_sales')} : ${todayS.length} | ${I18n.t('cr_total_ca')} : ${Utils.currency(caToday)}<br>
         • ${I18n.t('cr_uncollected_credits')} : −${Utils.currency(debtT)}<br>
         • <strong>${I18n.t('cr_actually_collected')} : ${Utils.currency(cashIn)}</strong><br>
+        • ${I18n._lang==='en'?'Expenses paid today':'Dépenses du jour'} : −${Utils.currency(expToday)}<br>
         • ${I18n.t('lbl_date')} : ${new Date().toLocaleDateString(locale,{weekday:'long',day:'numeric',month:'long',year:'numeric'})}
       </div>`;
     card.style.display = '';
@@ -9450,6 +9453,8 @@ const DB = {
       localStorage.setItem(this.KEY, JSON.stringify(this.data));
     } catch(e) { try { UI.toast(I18n.t('toast_err_storage_low'),'danger'); } catch(_) { console.error('[DB] save:',e); } }
   },
+  // Liquidités en caisse = fond de caisse + encaissé (ventes − dettes) − dépenses
+  cash() { return (this.data.cashInit||0) + this.activeSales().reduce((t,s)=>t+(s.total||0)-(s.debt||0),0) - (this.data.expenses||[]).reduce((t,e)=>t+(e.amount||0),0); },
   activeSales() { return this.data.sales.filter(s=>!s.deleted && !s.returned); },
   salesInPeriod(p) { const start=Utils.periodStart(p); return this.activeSales().filter(s=>new Date(s.date).getTime()>=start); }
 };
