@@ -4292,7 +4292,7 @@ const Stock = {
     if (isNaN(qty)||qty<=0)  return UI.toast(I18n.t('toast_err_qty_invalid'),'danger');
     const existing = DB.data.items.find(i=>i.name.toLowerCase()===name.toLowerCase()||(code&&i.code&&i.code===code));
     if (existing) {
-      existing.qty+=qty; StockLog.add(existing,'Réapprovisionnement',qty,''); existing.buy=buy; existing.sell=sell; existing.min=min;
+      existing.qty+=qty; StockLog.add(existing,'Réapprovisionnement',qty,''); { const oq = existing.qty - qty; existing.buy = oq > 0 ? Math.round((oq * existing.buy + qty * buy) / existing.qty * 100) / 100 : buy; }   // coût moyen pondéré existing.sell=sell; existing.min=min;
       if(code) existing.code=code;
       UI.toast(`${I18n.t('toast_stock_restock')} : +${qty} ${name}`,'success');
     } else {
@@ -4719,16 +4719,23 @@ const Debts = {
     document.getElementById('debt-detail').scrollIntoView({behavior:'smooth'});
   },
   closeDetail() { document.getElementById('debt-detail').style.display='none'; this._current=null; },
+  // Enregistre un encaissement de dette (date + montant) dans la vente, puis réduit la dette
+  _record(sale, amount) {
+    amount = Math.min(amount, sale.debt || 0); if (!(amount > 0)) return 0;
+    sale.pays = (sale.pays || []).concat([{ d: new Date().toISOString(), a: amount }]);
+    sale.debt = Math.max(0, Math.round((sale.debt - amount) * 100) / 100);
+    return amount;
+  },
   markPaid(saleId) {
     const sale=DB.data.sales.find(s=>s.id===saleId); if(!sale) return;
-    sale.debt=0; DB.save();
+    this._record(sale, sale.debt); sale.debt=0; DB.save();
     UI.toast(I18n.t('toast_debt_paid'),'success');
     this.render(); if(this._current) this.showDetail(this._current);
   },
   markAllPaid() {
     if(!this._current) return;
     const map=this._byClient(); const d=map[this._current]; if(!d) return;
-    d.sales.forEach(s=>{ const sale=DB.data.sales.find(x=>x.id===s.id); if(sale) sale.debt=0; });
+    d.sales.forEach(s=>{ const sale=DB.data.sales.find(x=>x.id===s.id); if(sale){ this._record(sale, sale.debt); sale.debt=0; } });
     DB.save();
     UI.toast(I18n.t('toast_debts_all_paid'),'success');
     this.closeDetail(); this.render(); Analytics.refresh();
@@ -4766,7 +4773,7 @@ const Debts = {
     const amount = Utils.num(document.getElementById('smp-partial-amount')?.value);
     if (isNaN(amount) || amount <= 0) return UI.toast(I18n.t('toast_err_amount_invalid'),'danger');
     if (amount > sale.debt) return UI.toast(I18n.t('toast_err_debt_over'),'danger');
-    sale.debt = Math.max(0, sale.debt - amount);
+    this._record(sale, amount);
     DB.save();
     UI.toast(`${I18n.t('toast_debt_payment_ok')} : ${Utils.currency(amount)}`,'success');
     this.closePartial();
@@ -7862,7 +7869,10 @@ const EODSummary = {
     const ca      = sales.reduce((t, s) => t + s.total,  0);
     const profit  = sales.reduce((t, s) => t + s.profit, 0);
     const debt    = sales.reduce((t, s) => t + s.debt,   0);
-    const paid    = ca - debt; // argent réellement encaissé (CA − ventes à crédit)
+    const paySum = s => (s.pays || []).reduce((t, p) => t + p.a, 0);
+    // encaissé = payé à la vente + dettes remboursées pendant la période, quelle que soit la date de la vente
+    const paid    = sales.reduce((t, s) => t + (s.total || 0) - ((s.debt || 0) + paySum(s)), 0)
+                  + DB.activeSales().reduce((t, s) => t + (s.pays || []).filter(p => inRange(p.d)).reduce((x, p) => x + p.a, 0), 0);
     const margin  = ca > 0 ? ((profit / ca) * 100).toFixed(1) : '0';
     const exps    = (DB.data.expenses || []).filter(e => inRange(e.date||0));
     const expT    = exps.reduce((t, e) => t + e.amount, 0);
@@ -8310,7 +8320,9 @@ const CashReport = {
     const todayS  = DB.activeSales().filter(s => new Date(s.date).toDateString()===today);
     const caToday = todayS.reduce((t,s) => t+s.total, 0);
     const debtT   = todayS.reduce((t,s) => t+s.debt, 0);
-    const cashIn  = caToday - debtT;
+    const payS    = s => (s.pays || []).reduce((t, p) => t + p.a, 0);
+    const repayT  = DB.activeSales().reduce((t, s) => t + (s.pays || []).filter(p => new Date(p.d).toDateString()===today).reduce((x, p) => x + p.a, 0), 0);
+    const cashIn  = todayS.reduce((t, s) => t + s.total - ((s.debt || 0) + payS(s)), 0) + repayT;   // payé à la vente + dettes encaissées aujourd'hui
     const expToday = (DB.data.expenses||[]).filter(e => new Date(e.date||0).toDateString()===today).reduce((t,e) => t+(e.amount||0), 0);
     const theo    = fond + cashIn - expToday;
     const ecart   = counted - theo;
@@ -8702,16 +8714,17 @@ const SellerMode = {
     const paid    = (paidRaw === '' || paidRaw == null) ? total : parseFloat(paidRaw);
     const change  = isNaN(paid) ? 0 : Math.max(0, paid - total);
 
+    let left = isNaN(paid) ? Infinity : paid;   // le montant payé se répartit ligne après ligne
     for (const it of this._cart) {
       const dbIt = DB.data.items.find(i => i.id === it.itemId);
       if (!dbIt || dbIt.qty < it.qty) { UI.toast(`${I18n.t('toast_err_stock_low')} : ${it.itemName}`, 'danger'); return; }
       const itTotal = it.price * it.qty;
-      const itPaid  = isNaN(paid) ? itTotal : Math.min(itTotal, paid);
+      const itPaid  = Math.min(itTotal, left); left -= itPaid;
       DB.data.sales.push({
         id: Utils.uid(), date: new Date().toISOString(),
         itemId: it.itemId, itemName: it.itemName, qty: it.qty,
         price: it.price, total: itTotal,
-        debt: Math.max(0, itTotal - (isNaN(paid) ? itTotal : paid)),
+        debt: Math.max(0, Math.round((itTotal - itPaid) * 100) / 100),
         profit: (it.price - it.buy) * it.qty,
         userId: Auth.currentUser?.id || '', userName: Auth.currentUser?.name || '',
         clientName: client, deleted: false
